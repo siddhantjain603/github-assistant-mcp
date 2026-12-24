@@ -1,11 +1,17 @@
 [project]
 name = "github-assistant-mcp"
-version = "0.1.0"
-description = "Add your description here"
+version = "1.1.0"
+description = "GitHub assistant: MCP server + LangGraph ReAct agent + Azure OpenAI + FastAPI"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = [
-    "openai>=2.30.0",
-    "pygithub>=2.9.0",
-    "python-dotenv>=1.2.2",
-]
+license = { text = "Apache-2.0" }
+# Pinned runtime dependencies live in requirements.txt (CI installs from there).
+dependencies = []
+
+[tool.ruff]
+line-length = 120
+extend-exclude = ["research"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["E501"]

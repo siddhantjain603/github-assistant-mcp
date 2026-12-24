@@ -2,39 +2,57 @@
 FastAPI backend for the GitHub Assistant MCP chatbot.
 """
 
-from fastapi import FastAPI, HTTPException
-from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
-from pydantic import BaseModel
-from langchain_core.messages import HumanMessage, AIMessage
 import logging
-import traceback
 import os
+import uuid
+from contextlib import asynccontextmanager
+from typing import Annotated
 
-from agent.agent import ask
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from langchain_core.messages import AIMessage, HumanMessage
+from pydantic import BaseModel, Field
+
+from agent.agent import MAX_HISTORY_MESSAGES, AgentRuntime, message_text
 
 # ── Logging ───────────────────────────────────────────────────────────────────
-logging.basicConfig(level=logging.DEBUG)
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
 logger = logging.getLogger(__name__)
 
-# ── FastAPI app ───────────────────────────────────────────────────────────────
+SESSION_ID_PATTERN = r"^[A-Za-z0-9_-]{8,64}$"
+MAX_SESSIONS = 200
+
+runtime = AgentRuntime()
+# session_id -> messages, oldest session evicted first
+chat_histories: dict[str, list] = {}
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    yield
+    await runtime.stop()
+
+
 app = FastAPI(
     title="GitHub Assistant MCP",
-    description="AI-powered GitHub assistant using MCP, LangChain and Azure OpenAI",
-    version="1.0.0",
+    description="AI-powered GitHub assistant using MCP, LangGraph and Azure OpenAI",
+    version="1.1.0",
+    lifespan=lifespan,
 )
 
-# ── In-memory chat history ────────────────────────────────────────────────────
-chat_history: list = []
+SessionQuery = Annotated[str, Query(pattern=SESSION_ID_PATTERN)]
 
 
 # ── Request / Response schemas ────────────────────────────────────────────────
 class ChatRequest(BaseModel):
-    message: str
+    message: str = Field(min_length=1, max_length=4000)
+    session_id: str | None = Field(default=None, pattern=SESSION_ID_PATTERN)
 
 
 class ChatResponse(BaseModel):
     response: str
+    session_id: str
     history_length: int
 
 
@@ -43,57 +61,66 @@ class HistoryMessage(BaseModel):
     content: str
 
 
+class ResetRequest(BaseModel):
+    session_id: str = Field(pattern=SESSION_ID_PATTERN)
+
+
+def _history(session_id: str) -> list:
+    """Messages of a session; the least recently created session is dropped when full."""
+    if session_id not in chat_histories:
+        while len(chat_histories) >= MAX_SESSIONS:
+            chat_histories.pop(next(iter(chat_histories)))
+        chat_histories[session_id] = []
+    return chat_histories[session_id]
+
+
 # ── Routes ────────────────────────────────────────────────────────────────────
 
 @app.get("/health")
 def health_check():
-    return {"status": "healthy", "service": "GitHub Assistant MCP"}
+    return {"status": "healthy", "service": "GitHub Assistant MCP", "agent_ready": runtime.ready}
 
 
 @app.post("/chat", response_model=ChatResponse)
-def chat(request: ChatRequest):
-    global chat_history
-
+async def chat(request: ChatRequest):
     if not request.message.strip():
         raise HTTPException(status_code=400, detail="Message cannot be empty.")
 
-    logger.info(f"User: {request.message}")
+    session_id = request.session_id or str(uuid.uuid4())
+    history = _history(session_id)
+    logger.info("chat session=%s message_chars=%d", session_id[:8], len(request.message))
 
     try:
-        response = ask(request.message, chat_history)
-
-        chat_history.append(HumanMessage(content=request.message))
-        chat_history.append(AIMessage(content=response))
-
-        logger.info(f"Agent: {response}")
-
-        return ChatResponse(
-            response=response,
-            history_length=len(chat_history),
+        response = await runtime.ask(request.message, history)
+    except Exception:
+        # Details go to the server log only (they can contain tokens or endpoints).
+        logger.exception("Agent error (session %s)", session_id[:8])
+        raise HTTPException(
+            status_code=500,
+            detail="The assistant hit an error. Check the server logs and your .env settings.",
         )
 
-    except Exception as e:
-        # Log full traceback so we can see the real error
-        full_trace = traceback.format_exc()
-        logger.error(f"Agent error:\n{full_trace}")
-        raise HTTPException(status_code=500, detail=f"Agent error: {str(e)}\n\n{full_trace}")
+    history.append(HumanMessage(content=request.message))
+    history.append(AIMessage(content=response))
+    del history[:-MAX_HISTORY_MESSAGES * 2]
+
+    return ChatResponse(response=response, session_id=session_id, history_length=len(history))
 
 
 @app.get("/history", response_model=list[HistoryMessage])
-def get_history():
+def get_history(session_id: SessionQuery):
     return [
         HistoryMessage(
             role="user" if isinstance(msg, HumanMessage) else "assistant",
-            content=msg.content,
+            content=message_text(msg),
         )
-        for msg in chat_history
+        for msg in chat_histories.get(session_id, [])
     ]
 
 
 @app.post("/reset")
-def reset_history():
-    global chat_history
-    chat_history = []
+def reset_history(request: ResetRequest):
+    chat_histories.pop(request.session_id, None)
     return {"message": "Chat history cleared successfully."}
 
 
@@ -107,3 +134,9 @@ app.mount("/static", StaticFiles(directory=frontend_path), name="static")
 @app.get("/")
 def serve_frontend():
     return FileResponse(os.path.join(frontend_path, "index.html"))
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run("api.main:app", host="127.0.0.1", port=8000)

@@ -541,6 +541,22 @@
       if (typing) typing.remove();
     }
 
+    // One conversation per browser tab: the server keeps history per session id.
+    function newSessionId() {
+      return (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
+    }
+    let sessionId = null;
+    try { sessionId = sessionStorage.getItem('gh-assistant-session'); } catch (e) {}
+    if (!sessionId) {
+      sessionId = newSessionId();
+      try { sessionStorage.setItem('gh-assistant-session', sessionId); } catch (e) {}
+    }
+
+    function errorText(data) {
+      const d = data && data.detail;
+      return typeof d === 'string' ? d : 'Something went wrong.';
+    }
+
     async function sendMessage() {
       const text = input.value.trim();
       if (!text) return;
@@ -555,7 +571,7 @@
         const res = await fetch('/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: text }),
+          body: JSON.stringify({ message: text, session_id: sessionId }),
         });
 
         const data = await res.json();
@@ -564,7 +580,7 @@
         if (res.ok) {
           appendMessage('bot', data.response);
         } else {
-          appendMessage('bot', `⚠️ Error: ${data.detail || 'Something went wrong.'}`);
+          appendMessage('bot', `⚠️ Error: ${errorText(data)}`);
         }
       } catch (err) {
         removeTyping();
@@ -577,7 +593,11 @@
 
     async function resetChat() {
       try {
-        await fetch('/reset', { method: 'POST' });
+        await fetch('/reset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_id: sessionId }),
+        });
         messages.innerHTML = '';
         messages.appendChild(emptyState);
         emptyState.style.display = 'flex';

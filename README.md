@@ -1,334 +1,111 @@
 # GitHub Assistant MCP
 
-> **AI-powered GitHub assistant** that answers questions about GitHub repositories using Model Context Protocol (MCP), LangChain, Azure OpenAI, and FastAPI.
+Ask questions about your GitHub repositories in plain English. A **LangGraph ReAct agent** (Azure OpenAI) calls GitHub through an **MCP server** (Model Context Protocol), served by **FastAPI** with a small web UI.
 
-[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue)](https://www.python.org/downloads/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-009688)](https://fastapi.tiangolo.com/)
-[![Azure OpenAI](https://img.shields.io/badge/Azure-OpenAI-0078D4)](https://azure.microsoft.com/en-us/products/ai-services/openai-service/)
-[![LangChain](https://img.shields.io/badge/LangChain-Community-1f425f)](https://python.langchain.com/)
-[![GitHub API](https://img.shields.io/badge/GitHub-API-181717)](https://docs.github.com/en/rest)
+[![CI](https://github.com/siddhantjain603/github-assistant-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/siddhantjain603/github-assistant-mcp/actions/workflows/ci.yml)
+![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue)
 
----
-
-## 📋 Table of Contents
-
-- [Overview](#overview)
-- [Features](#features)
-- [System Architecture](#system-architecture)
-- [Prerequisites](#prerequisites)
-- [Installation](#installation)
-- [Configuration](#configuration)
-- [Usage](#usage)
-- [Project Structure](#project-structure)
-- [Troubleshooting](#troubleshooting)
-- [License](#license)
-
----
-
-## 🎯 Overview
-
-**GitHub Assistant MCP** is a question-answering system that lets users ask questions about their GitHub repositories and receive helpful answers. It uses an MCP server to expose GitHub tools, which are then used by a LangChain agent powered by Azure OpenAI to provide intelligent responses about repositories, issues, and statistics.
-
-### Key Capabilities
-
-- **GitHub API Integration**: Access to repository data, issues, and statistics via PyGitHub
-- **MCP Tools**: Exposes GitHub operations as MCP tools (list repos, get details, issues, create issues, stats)
-- **Azure OpenAI Agent**: Uses LangChain and Azure OpenAI to understand and answer questions
-- **FastAPI Backend**: REST API for chat functionality
-- **Web Frontend**: Simple HTML interface for interacting with the assistant
-
----
-
-## ✨ Features
-
-- ✅ **Repository Exploration** - List and get details about GitHub repositories
-- ✅ **Issue Management** - View and create issues in repositories
-- ✅ **Repository Statistics** - Get commit counts, contributors, and activity data
-- ✅ **MCP Protocol** - Uses Model Context Protocol for tool exposure
-- ✅ **Azure OpenAI Integration** - Leverages Azure OpenAI for natural language understanding
-- ✅ **LangChain Agent** - ReAct agent that uses tools to gather information
-- ✅ **FastAPI Backend** - RESTful API for chat interactions
-- ✅ **Web Interface** - Simple HTML frontend for user interaction
-- ✅ **Chat History** - Maintains conversation context
-
----
-
-## 🏗️ System Architecture
+## How it works
 
 ```
-┌─────────────────────────────────────────────────────┐
-│                  Web Frontend                        │
-│              (HTML/JavaScript)                       │
-└───────────────────────┬─────────────────────────────┘
-                        │
-                        ▼
-┌─────────────────────────────────────────────────────┐
-│               FastAPI Backend                        │
-│  ┌───────────────────────────────────────────────┐  │
-│  │  USER MESSAGE                                │  │
-│  └──────────────┬────────────────────────────────┘  │
-│                 │                                    │
-│                 ▼                                    │
-│  ┌───────────────────────────────────────────────┐  │
-│  │  LANGCHAIN AGENT                             │  │
-│  │  • Processes query with chat history         │  │
-│  │  • Uses Azure OpenAI for reasoning           │  │
-│  │  • Calls MCP tools as needed                │  │
-│  └──────────────┬────────────────────────────────┘  │
-│                 │                                    │
-│                 ▼                                    │
-│  ┌───────────────────────────────────────────────┐  │
-│  │  MCP SERVER (GitHub Tools)                   │  │
-│  │  • tool_list_repos: List user repositories   │  │
-│  │  • tool_get_repo_details: Get repo info      │  │
-│  │  • tool_get_issues: Fetch issues             │  │
-│  │  • tool_create_issue: Create new issues      │  │
-│  │  • tool_get_repo_stats: Get repo statistics  │  │
-│  └──────────────┬────────────────────────────────┘  │
-│                 │                                    │
-│                 ▼                                    │
-│  ┌───────────────────────────────────────────────┐  │
-│  │  GITHUB API                                  │  │
-│  │  • Repository data                           │  │
-│  │  • Issues and PRs                            │  │
-│  │  • Commit statistics                         │  │
-│  └───────────────────────────────────────────────┘  │
-└─────────────────────────────────────────────────────┘
+Browser ──► FastAPI (/chat, per-session history)
+                │
+                ▼
+          AgentRuntime ── LangGraph ReAct agent ── Azure OpenAI
+                │
+                │  MCP over stdio (one long-lived server process)
+                ▼
+          MCP server (mcp_server/server.py) ──► PyGithub ──► GitHub API
 ```
 
-### Data Flow
+| Tool | What it does |
+|---|---|
+| `tool_list_repos` | Your repositories (first 50) |
+| `tool_get_repo_details` | One repository: stars, language, topics, dates |
+| `tool_get_issues` | Issues, not PRs (first 30, bodies shortened) |
+| `tool_get_repo_stats` | Commit count, top contributors, recent commits |
+| `tool_create_issue` | Creates an issue. **Disabled unless `GITHUB_ALLOW_WRITES=true`** |
 
-1. **User Query**: User asks a question via web interface
-2. **API Processing**: FastAPI receives message and calls LangChain agent
-3. **Agent Reasoning**: Azure OpenAI processes query and determines which tools to use
-4. **Tool Execution**: MCP server calls GitHub API via PyGitHub library
-5. **Response Generation**: Agent synthesizes information into natural language response
-6. **Display**: Response shown in web interface with chat history maintained
+A repository can be given as `name` (yours) or `owner/name` (any public repo).
 
----
+### Design decisions
 
-## 📦 Prerequisites
+- **One MCP server process, reused.** It starts on the first request and is reused; if a request fails the connection is dropped and the next request reconnects. (The first version started a server, an event loop and a thread for every message.)
+- **Prompt-injection defence.** Issue text is written by strangers, so a malicious issue could try to make the assistant act. Three layers: tool results are wrapped in an "untrusted data" envelope, the system prompt says tool text is data and that issues may only be created when the user asked in their own message, and `create_issue` is off by default at the tool level, so even a fooled model cannot write. Treat these as risk reduction, not a guarantee: enable writes only with a token limited to the repos you need.
+- **Least privilege for the subprocess.** The MCP server gets only the GitHub settings, not your Azure key.
+- **Bounded work.** History is capped (20 messages to the model, 200 sessions in memory), the agent is limited to 12 steps and 90 s per request, and tool results are size-capped.
+- **No internals in errors.** The API returns a generic message; details stay in the server log.
 
-- **Python**: 3.11 or higher
-- **Azure OpenAI Account** with:
-  - Azure OpenAI resource created
-  - GPT model deployed (e.g., gpt-4, gpt-3.5-turbo)
-  - API key and endpoint information
-- **GitHub Account** with:
-  - Personal access token with appropriate permissions
-  - Access to repositories you want to query
-
----
-
-## 🚀 Installation
-
-### Step 1: Clone the Repository
+## Quick start
 
 ```bash
-git clone https://github.com/yourusername/github-assistant-mcp.git
+git clone https://github.com/siddhantjain603/github-assistant-mcp.git
 cd github-assistant-mcp
-```
-
-### Step 2: Create and Activate Virtual Environment using UV
-
-```bash
-uv init
-uv venv
-
-# Windows
-source .venv\Scripts\activate
-
-# Mac/Linux
-source .venv/bin/activate
-```
-
-### Step 3: Install Dependencies
-
-```bash
-uv pip install -r requirements.txt
-```
-
----
-
-## ⚙️ Configuration
-
-### Step 1: Create `.env` File
-
-```bash
-# Windows
-echo. > .env
-
-# Mac/Linux
-touch .env
-```
-
-### Step 2: Add Environment Variables
-
-```env
-# GitHub Configuration
-GITHUB_TOKEN=your_github_personal_access_token_here
-
-# Azure OpenAI Configuration
-AZURE_OPENAI_ENDPOINT=https://your-resource.openai.azure.com/
-AZURE_OPENAI_API_KEY=your_azure_openai_api_key_here
-AZURE_OPENAI_API_VERSION=2024-02-15-preview
-AZURE_OPENAI_CHAT_DEPLOYMENT=your_gpt_deployment_name
-```
-
-### Step 3: GitHub Token Setup
-
-Create a GitHub Personal Access Token:
-1. Go to GitHub Settings → Developer settings → Personal access tokens
-2. Generate new token with `repo` scope for private repositories
-3. Copy the token to your `.env` file as `GITHUB_TOKEN`
-
-### Step 4: Azure OpenAI Setup
-
-1. Create an Azure OpenAI resource in the Azure portal
-2. Deploy a GPT model (gpt-4 or gpt-3.5-turbo recommended)
-3. Note the endpoint URL, API key, and deployment name
-4. Add these to your `.env` file
-
----
-
-## 💻 Usage
-
-### Run the Application
-
-```bash
-# From the project root directory
-python -m api.main
-```
-
-The application will start the FastAPI server at `http://localhost:8000`
-
-### Using the Web Interface
-
-1. Open `http://localhost:8000` in your browser
-2. Type questions about your GitHub repositories in the chat input
-3. The assistant will use GitHub tools to gather information and respond
-
-### Example Questions
-
-- "List all my repositories"
-- "Tell me about the github-assistant-mcp repository"
-- "What are the open issues in my project?"
-- "Create an issue titled 'Bug fix needed' in my repo"
-- "Get statistics for the main repository"
-
-### API Endpoints
-
-- `GET /health` - Health check endpoint
-- `POST /chat` - Send a chat message
-- `GET /history` - Get chat history
-- `POST /reset` - Clear chat history
-
----
-
-## 📂 Project Structure
-
-```
-github-assistant-mcp/
-│
-├── pyproject.toml          # Project metadata and dependencies
-├── requirements.txt        # Python dependencies
-├── setup.sh                # Setup script for project structure
-├── LICENSE                 # Apache License 2.0
-├── README.md               # This file
-│
-├── mcp_server/            # MCP server implementation
-│   ├── __init__.py
-│   ├── server.py           # MCP server with GitHub tools
-│   └── github_client.py    # GitHub API client functions
-│
-├── agent/                  # LangChain agent
-│   ├── __init__.py
-│   └── agent.py            # Azure OpenAI agent with MCP tool integration
-│
-├── api/                    # FastAPI backend
-│   ├── __init__.py
-│   └── main.py             # FastAPI app with chat endpoints
-│
-├── frontend/               # Web frontend
-│   └── index.html          # HTML interface for the chat
-│
-└── research/               # Testing and experimentation
-    ├── test_agent.py       # Test agent pipeline
-    ├── test_azure_openai.py # Test Azure OpenAI connection
-    └── test_github.py      # Test GitHub API integration
-```
-
-### Key Files
-
-| File | Purpose |
-|------|---------|
-| `mcp_server/server.py` | MCP server exposing GitHub tools via stdio transport |
-| `agent/agent.py` | LangChain ReAct agent using Azure OpenAI and MCP tools |
-| `api/main.py` | FastAPI application serving chat API and static files |
-| `frontend/index.html` | Web interface for interacting with the assistant |
-| `requirements.txt` | All required Python packages |
-
----
-
-## 🔧 Troubleshooting
-
-**Problem**: `ImportError` or missing dependencies
-```bash
+python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
+cp .env.example .env                                   # Windows: copy .env.example .env
 ```
 
-**Problem**: GitHub API authentication failed
-```
-Solution: Ensure GITHUB_TOKEN is correctly set in .env file
-and has appropriate permissions for the repositories you're accessing.
-```
+Fill in `.env`:
 
-**Problem**: Azure OpenAI connection failed
-```
-Solution: Verify AZURE_OPENAI_ENDPOINT, AZURE_OPENAI_API_KEY,
-and AZURE_OPENAI_CHAT_DEPLOYMENT are correctly configured in .env
-```
+| Variable | Required | Purpose |
+|---|---|---|
+| `GITHUB_TOKEN` | yes | Fine-grained token with read access to the repos you want to ask about (`GITHUB_PAT` is also accepted) |
+| `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_API_VERSION`, `AZURE_OPENAI_CHAT_DEPLOYMENT` | yes | Azure OpenAI. The last one is your *deployment* name |
+| `GITHUB_ALLOW_WRITES` | no (`false`) | `true` enables `tool_create_issue` (token needs Issues: write) |
+| `LOG_LEVEL` | no (`INFO`) | Server log level |
 
-**Problem**: MCP server connection issues
-```
-Solution: Ensure the MCP server can be launched as a subprocess.
-Check that mcp_server/server.py is executable and all imports work.
+Run:
+
+```bash
+uvicorn api.main:app --reload      # or: python -m api.main
 ```
 
-**Problem**: Web interface not loading
+Open http://localhost:8000. Example questions: "List my repositories", "What are the open issues in system-design-mentor?", "Show stats for hybrid-rag-assistant", "Tell me about octocat/Hello-World".
+
+Never commit `.env`.
+
+## API
+
+| Method | Path | |
+|---|---|---|
+| POST | `/chat` | `{message, session_id?}` → `{response, session_id, history_length}` (the server creates a session id if you omit it; ids match `[A-Za-z0-9_-]{8,64}`) |
+| GET | `/history?session_id=` | Messages of a session |
+| POST | `/reset` | `{session_id}` clears it |
+| GET | `/health` | Status and whether the agent has started |
+
+## Development
+
+```bash
+pip install -r requirements-dev.txt
+ruff check .
+pytest -q
 ```
-Solution: Make sure the FastAPI server is running on port 8000
-and there are no firewall issues blocking the connection.
+
+The 43 tests use fakes for GitHub and the model, so they need no tokens or network. They cover the GitHub client (caps, truncation, repo-name validation, write gate), the MCP server tools, the real MCP protocol in memory (tool conversion with types, agent tool loop, untrusted envelope, writes blocked even if the model asks, history cap, step limit, reconnect after failure), a real stdio subprocess start, and the API (sessions, validation, error hygiene, eviction). CI runs the same two commands.
+
+`research/` holds the original manual scripts that call the real services.
+
+## Project structure
+
+```
+api/main.py                 FastAPI app, per-session history
+agent/agent.py              AgentRuntime, MCP connection, MCP -> LangChain tools
+mcp_server/server.py        MCP tools (stdio)
+mcp_server/github_client.py PyGithub wrapper: limits, validation, write gate
+frontend/index.html         chat UI (one session per browser tab)
+tests/                      pytest suite (fakes)
+research/                   manual scripts against real services
 ```
 
----
+## Known limitations
 
-## 🔐 Security Notes
+- Only the authenticated user's repositories can be listed; other public repos work by `owner/name`.
+- Read-only by default. Even when writes are on, the only safeguard against a fooled model is the prompt rules, so there is no human approval step for issue creation.
+- History lives in memory and is lost on restart. No authentication: run it locally or behind your own auth.
+- Answers are the model's summary of tool output and have not been scored against a test set.
+- No streaming; a reply appears when the agent finishes.
 
-1. **Never commit `.env`** — it contains your GitHub token and Azure OpenAI credentials
-2. **Use strong GitHub tokens** — limit token scope to only necessary permissions
-3. **Monitor API usage** — Azure OpenAI and GitHub API have usage limits and costs
+## License
 
----
-
-## 📝 Environment Variables Reference
-
-| Variable | Required | Description |
-|----------|----------|-------------|
-| `GITHUB_TOKEN` | ✅ | GitHub Personal Access Token |
-| `AZURE_OPENAI_ENDPOINT` | ✅ | Azure OpenAI resource endpoint URL |
-| `AZURE_OPENAI_API_KEY` | ✅ | Azure OpenAI API key |
-| `AZURE_OPENAI_API_VERSION` | ✅ | API version (e.g., 2024-02-15-preview) |
-| `AZURE_OPENAI_CHAT_DEPLOYMENT` | ✅ | Name of your GPT model deployment |
-
----
-
-## 📄 License
-
-This project is licensed under the Apache License 2.0 — see [LICENSE](LICENSE) for details.
-
----
-
-**Last Updated**: March 2026
-**Python**: 3.11+
-**Status**: Active
+Apache 2.0
