@@ -28,6 +28,7 @@
       color: var(--text);
       font-family: var(--font-sans);
       height: 100vh;
+      height: 100dvh;
       display: flex;
       flex-direction: column;
       overflow: hidden;
@@ -110,6 +111,11 @@
       border-radius: 50%;
       animation: pulse 2s infinite;
     }
+
+    .status-pill.offline { color: var(--danger); background: rgba(248,81,73,0.1); border-color: rgba(248,81,73,0.3); }
+    .status-pill.offline .status-dot { background: var(--danger); animation: none; }
+    .status-pill.starting { color: #d29922; background: rgba(210,153,34,0.1); border-color: rgba(210,153,34,0.3); }
+    .status-pill.starting .status-dot { background: #d29922; }
 
     @keyframes pulse {
       0%, 100% { opacity: 1; }
@@ -296,6 +302,17 @@
       word-break: break-word;
     }
 
+    .message.bot .bubble.md { white-space: normal; }
+    .bubble.md ul, .bubble.md ol { margin: 4px 0 4px 20px; }
+    .bubble.md li { margin: 2px 0; }
+    .bubble.md .md-gap { height: 8px; }
+    .bubble.md .md-h { font-family: var(--font-sans); font-weight: 800; margin: 6px 0 2px; }
+    .bubble.md a { color: var(--accent); text-decoration: underline; }
+    .bubble.md code { background: rgba(110,118,129,0.25); padding: 1px 5px; border-radius: 4px; }
+    .bubble.md pre { background: #0d1117; border: 1px solid var(--border); border-radius: 6px;
+                     padding: 10px; margin: 6px 0; overflow-x: auto; }
+    .bubble.md pre code { background: none; padding: 0; }
+
     .message.user .bubble {
       background: var(--user-bg);
       color: #fff;
@@ -391,6 +408,31 @@
       text-align: center;
       padding: 4px 0 0;
     }
+  
+    /* ── Mobile: suggestions become a scrollable row above the chat ── */
+    @media (max-width: 700px) {
+      header { padding: 10px 14px; }
+      .header-sub { display: none; }
+      main { flex-direction: column; }
+      aside {
+        width: 100%;
+        flex-direction: row;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 12px;
+        border-right: none;
+        border-bottom: 1px solid var(--border);
+        overflow-x: auto;
+      }
+      aside .aside-label, aside hr, aside .divider { display: none; }
+      .suggestion-btn { white-space: nowrap; width: auto; flex-shrink: 0; margin: 0; }
+      .reset-btn { white-space: nowrap; width: auto; flex-shrink: 0; margin: 0 0 0 auto; }
+      .chat-wrapper { min-width: 0; min-height: 0; }
+      #chat-messages { padding: 14px 12px; }
+      .input-area { padding: 10px 12px; }
+      .input-hint { display: none; }
+      .bubble { max-width: calc(100% - 40px); }
+    }
   </style>
 </head>
 <body>
@@ -404,9 +446,9 @@
         <div class="header-sub">MCP · LangChain · Azure OpenAI · gpt-4o</div>
       </div>
     </div>
-    <div class="status-pill">
+    <div class="status-pill starting" id="status-pill">
       <div class="status-dot"></div>
-      online
+      <span id="status-text">checking…</span>
     </div>
   </header>
 
@@ -460,7 +502,7 @@
       <div class="input-area">
         <textarea
           id="user-input"
-          placeholder="Ask about your repositories or issues..."
+          placeholder="Ask about your repos or issues..."
           rows="1"
         ></textarea>
         <button id="send-btn" onclick="sendMessage()">Send →</button>
@@ -496,6 +538,45 @@
       input.style.height = Math.min(input.scrollHeight, 120) + 'px';
     }
 
+    // Safe markdown subset: escape everything first, then turn known patterns into tags.
+    function escText(str) {
+      return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+    function inlineMd(t) {
+      return t
+        .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+        .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+        .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)"'<>]+)\)/g,
+                 '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    }
+    function renderMarkdown(src) {
+      const parts = escText(src).split(/```[a-zA-Z0-9_-]*\n?/);   // odd parts are code blocks
+      return parts.map((part, i) => {
+        if (i % 2 === 1) return `<pre><code>${part.replace(/\n$/, '')}</code></pre>`;
+        const out = [];
+        let list = null;
+        const closeList = () => { if (list) { out.push(`</${list}>`); list = null; } };
+        for (const line of part.split('\n')) {
+          let m;
+          if ((m = line.match(/^\s*#{1,4}\s+(.*)$/))) {
+            closeList(); out.push(`<div class="md-h">${inlineMd(m[1])}</div>`);
+          } else if ((m = line.match(/^\s*[-*•]\s+(.*)$/))) {
+            if (list !== 'ul') { closeList(); out.push('<ul>'); list = 'ul'; }
+            out.push(`<li>${inlineMd(m[1])}</li>`);
+          } else if ((m = line.match(/^\s*\d+[.)]\s+(.*)$/))) {
+            if (list !== 'ol') { closeList(); out.push('<ol>'); list = 'ol'; }
+            out.push(`<li>${inlineMd(m[1])}</li>`);
+          } else if (line.trim() === '') {
+            closeList(); out.push('<div class="md-gap"></div>');
+          } else {
+            closeList(); out.push(`<div>${inlineMd(line)}</div>`);
+          }
+        }
+        closeList();
+        return out.join('');
+      }).join('');
+    }
+
     function appendMessage(role, content) {
       // Hide empty state on first message
       if (emptyState) emptyState.style.display = 'none';
@@ -509,7 +590,12 @@
 
       const bubble = document.createElement('div');
       bubble.className = 'bubble';
-      bubble.textContent = content;
+      if (role === 'bot') {
+        bubble.classList.add('md');
+        bubble.innerHTML = renderMarkdown(content);
+      } else {
+        bubble.textContent = content;
+      }
 
       msg.appendChild(avatar);
       msg.appendChild(bubble);
@@ -590,6 +676,23 @@
         input.focus();
       }
     }
+
+    // Header pill follows the backend's /health (online / starting / offline).
+    async function refreshStatus() {
+      const pill = document.getElementById('status-pill');
+      const text = document.getElementById('status-text');
+      let state = 'offline', label = 'offline';
+      try {
+        const res = await fetch('/health');
+        const data = await res.json();
+        if (res.ok && data.agent_ready) { state = ''; label = 'online'; }
+        else if (res.ok) { state = 'starting'; label = 'starting'; }
+      } catch (e) {}
+      pill.className = 'status-pill ' + state;
+      text.textContent = label;
+    }
+    refreshStatus();
+    setInterval(refreshStatus, 20000);
 
     async function resetChat() {
       try {
