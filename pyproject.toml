@@ -1,7 +1,7 @@
 [project]
 name = "github-assistant-mcp"
 version = "1.1.0"
-description = "GitHub assistant: MCP server + LangGraph ReAct agent + Azure OpenAI + FastAPI"
+description = "GitHub assistant: MCP server + LangGraph ReAct agent + Groq or Azure OpenAI + FastAPI"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
