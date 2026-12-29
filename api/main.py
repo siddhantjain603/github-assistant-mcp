@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from langchain_core.messages import AIMessage, HumanMessage
 from pydantic import BaseModel, Field
 
-from agent.agent import MAX_HISTORY_MESSAGES, AgentRuntime, message_text
+from agent.agent import MAX_HISTORY_MESSAGES, AgentRuntime, get_model_label, message_text
 
 # ── Logging ───────────────────────────────────────────────────────────────────
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
@@ -36,7 +36,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="GitHub Assistant MCP",
-    description="AI-powered GitHub assistant using MCP, LangGraph and Azure OpenAI",
+    description="AI-powered GitHub assistant using MCP, LangGraph and Groq or Azure OpenAI",
     version="1.1.0",
     lifespan=lifespan,
 )
@@ -76,9 +76,21 @@ def _history(session_id: str) -> list:
 
 # ── Routes ────────────────────────────────────────────────────────────────────
 
+def _llm_label() -> str:
+    try:
+        return get_model_label()
+    except ValueError:
+        return "invalid LLM_PROVIDER"
+
+
 @app.get("/health")
 def health_check():
-    return {"status": "healthy", "service": "GitHub Assistant MCP", "agent_ready": runtime.ready}
+    return {
+        "status": "healthy",
+        "service": "GitHub Assistant MCP",
+        "agent_ready": runtime.ready,
+        "llm": _llm_label(),
+    }
 
 
 @app.post("/chat", response_model=ChatResponse)
@@ -92,7 +104,14 @@ async def chat(request: ChatRequest):
 
     try:
         response = await runtime.ask(request.message, history)
-    except Exception:
+    except Exception as error:
+        # The model provider is rate limiting us (Groq free tier, Azure quota).
+        if getattr(error, "status_code", None) == 429 or type(error).__name__ == "RateLimitError":
+            logger.warning("Model provider rate limit (session %s)", session_id[:8])
+            raise HTTPException(
+                status_code=429,
+                detail="The AI model is busy or over its free quota. Please wait a minute and try again.",
+            )
         # Details go to the server log only (they can contain tokens or endpoints).
         logger.exception("Agent error (session %s)", session_id[:8])
         raise HTTPException(

@@ -139,3 +139,66 @@ async def test_real_stdio_subprocess_starts_and_reports_missing_token(monkeypatc
     async with connect_stdio() as session:
         result = await session.call_tool("tool_list_repos", arguments={})
     assert "GITHUB_TOKEN not found" in result.content[0].text
+
+
+# ── Model provider (Groq or Azure) ───────────────────────────────────────────
+@pytest.fixture
+def clean_llm_env(monkeypatch):
+    for name in ("LLM_PROVIDER", "GROQ_API_KEY", "GROQ_MODEL", "AZURE_OPENAI_ENDPOINT",
+                 "AZURE_OPENAI_API_KEY", "AZURE_OPENAI_API_VERSION", "AZURE_OPENAI_CHAT_DEPLOYMENT"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_groq_is_chosen_when_only_a_groq_key_exists(clean_llm_env, monkeypatch):
+    from agent.agent import get_provider
+
+    assert get_provider() == "azure"
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    assert get_provider() == "groq"
+    monkeypatch.setenv("LLM_PROVIDER", "azure")
+    assert get_provider() == "azure"
+
+
+def test_unknown_provider_is_rejected(clean_llm_env, monkeypatch):
+    from agent.agent import get_provider
+
+    monkeypatch.setenv("LLM_PROVIDER", "elsewhere")
+    with pytest.raises(ValueError):
+        get_provider()
+
+
+def test_groq_client_defaults_and_override(clean_llm_env, monkeypatch):
+    from agent.agent import build_llm, get_model_label
+
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    llm = build_llm()
+    assert llm.model_name == "openai/gpt-oss-120b" and llm.temperature == 0.3
+    assert get_model_label() == "groq:openai/gpt-oss-120b"
+    monkeypatch.setenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+    assert build_llm().model_name == "llama-3.3-70b-versatile"
+
+
+def test_groq_without_a_key_fails_clearly(clean_llm_env, monkeypatch):
+    from agent.agent import build_llm
+
+    monkeypatch.setenv("LLM_PROVIDER", "groq")
+    with pytest.raises(RuntimeError, match="GROQ_API_KEY"):
+        build_llm()
+
+
+def test_azure_client_is_built_when_selected(clean_llm_env, monkeypatch):
+    from agent.agent import build_llm, get_model_label
+
+    monkeypatch.setenv("LLM_PROVIDER", "azure")
+    monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", "https://example.openai.azure.com/")
+    monkeypatch.setenv("AZURE_OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("AZURE_OPENAI_API_VERSION", "2024-02-15-preview")
+    monkeypatch.setenv("AZURE_OPENAI_CHAT_DEPLOYMENT", "my-deployment")
+    assert type(build_llm()).__name__ == "AzureChatOpenAI"
+    assert get_model_label() == "azure:my-deployment"
+
+
+def test_server_does_not_get_the_groq_key(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "secret-groq")
+    monkeypatch.setenv("GITHUB_TOKEN", "gh-token")
+    assert "GROQ_API_KEY" not in server_parameters().env

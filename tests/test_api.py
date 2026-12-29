@@ -91,3 +91,27 @@ def test_history_is_trimmed(client):
 
 def test_frontend_is_served(client):
     assert client.get("/").status_code == 200
+
+
+def test_provider_rate_limit_becomes_a_friendly_429(monkeypatch):
+    class RateLimitError(Exception):
+        status_code = 429
+
+    class Limited(FakeRuntime):
+        async def ask(self, message, history=None):
+            raise RateLimitError("limit reached for key gsk_SECRET")
+
+    main.chat_histories.clear()
+    monkeypatch.setattr(main, "runtime", Limited())
+    r = TestClient(main.app).post("/chat", json={"message": "hi", "session_id": SID})
+    assert r.status_code == 429
+    assert "busy" in r.json()["detail"] and "gsk_SECRET" not in r.text
+    assert main.chat_histories.get(SID, []) == []
+
+
+def test_health_reports_the_model(client, monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    assert client.get("/health").json()["llm"].startswith("groq:")
+    monkeypatch.setenv("LLM_PROVIDER", "nope")
+    assert client.get("/health").json()["llm"] == "invalid LLM_PROVIDER"
