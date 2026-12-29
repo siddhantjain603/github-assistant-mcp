@@ -84,7 +84,7 @@ ruff check .
 pytest -q
 ```
 
-The 43 tests use fakes for GitHub and the model, so they need no tokens or network. They cover the GitHub client (caps, truncation, repo-name validation, write gate), the MCP server tools, the real MCP protocol in memory (tool conversion with types, agent tool loop, untrusted envelope, writes blocked even if the model asks, history cap, step limit, reconnect after failure), a real stdio subprocess start, and the API (sessions, validation, error hygiene, eviction). CI runs the same two commands.
+The 51 tests use fakes for GitHub and the model, so they need no tokens or network. They cover the GitHub client (caps, truncation, repo-name validation, write gate), the MCP server tools, the real MCP protocol in memory (tool conversion with types, agent tool loop, untrusted envelope, writes blocked even if the model asks, history cap, step limit, reconnect after failure), a real stdio subprocess start, and the API (sessions, validation, error hygiene, eviction). CI runs the same two commands.
 
 `research/` holds the original manual scripts that call the real services.
 
